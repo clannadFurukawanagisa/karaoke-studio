@@ -331,10 +331,22 @@ for forbidden_lib in libstdc++.so.6 libgcc_s.so.1; do
     echo "$forbidden_lib must not be bundled in $APP_NAME"; missing=1
   fi
 done
-preview_plugin="$APP_DIST/qml/Krok/SubtitleSkia/libsubtitle_skia_preview.so"
-if [ ! -e "$preview_plugin" ]; then
-  echo "Missing package file: $preview_plugin"; missing=1
-elif ! patchelf --print-rpath "$preview_plugin" | grep -Fq '$ORIGIN/../../../_internal/PyQt6/Qt6/lib'; then
+preview_module="$APP_DIST/qml/Krok/SubtitleSkia"
+preview_plugin="$preview_module/libsubtitle_skia_preview.so"
+for rel in qmldir subtitle_skia_preview.qmltypes libsubtitle_skia_preview.so; do
+  if [ ! -s "$preview_module/$rel" ]; then
+    echo "Missing Skia QML module file: $preview_module/$rel"; missing=1
+  fi
+done
+if [ -s "$preview_module/qmldir" ]; then
+  if ! grep -Eq '^module[[:space:]]+Krok\.SubtitleSkia$' "$preview_module/qmldir"; then
+    echo "Skia QML qmldir declares an unexpected module URI: $preview_module/qmldir"; missing=1
+  fi
+  if ! grep -Eq '^plugin[[:space:]]+subtitle_skia_preview$' "$preview_module/qmldir"; then
+    echo "Skia QML qmldir declares an unexpected plugin: $preview_module/qmldir"; missing=1
+  fi
+fi
+if [ -e "$preview_plugin" ] && ! patchelf --print-rpath "$preview_plugin" | grep -Fq '$ORIGIN/../../../_internal/PyQt6/Qt6/lib'; then
   echo "Skia preview plugin is missing its bundled Qt RUNPATH."
   exit 1
 fi
