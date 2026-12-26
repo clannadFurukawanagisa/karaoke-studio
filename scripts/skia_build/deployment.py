@@ -25,7 +25,12 @@ def _module_files(native_dir: Path, platform: str) -> tuple[Path, str, list[str]
     return source, library, data
 
 
-def deploy_preview_module(native_dir: Path, destination: Path, platform: str = sys.platform) -> None:
+def deploy_preview_module(
+    native_dir: Path,
+    destination: Path,
+    platform: str = sys.platform,
+    qt_root: Path | None = None,
+) -> None:
     source, library, data = _module_files(native_dir, platform)
     # Linux resolves the module from the sidecar's sibling qml directory.
     # The executable and plugin live at the app root; bundled Qt libraries live
@@ -41,6 +46,14 @@ def deploy_preview_module(native_dir: Path, destination: Path, platform: str = s
             raise FileNotFoundError(f"应用包内未找到 PyQt6 Qt 库目录：{qt_lib}")
         relative = Path(os.path.relpath(qt_lib, target)).as_posix()
         subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN/{relative}", str(target / library)], check=True)
+        concurrent = "libQt6Concurrent.so.6"
+        bundled = qt_lib / concurrent
+        if not bundled.exists():
+            sdk_candidates = sorted((qt_root / "lib").glob("libQt6Concurrent.so.6*")) if qt_root else []
+            if not sdk_candidates:
+                raise FileNotFoundError(f"Qt SDK 中缺少 Skia 预览插件依赖：{concurrent}")
+            shutil.copy2(sdk_candidates[0], bundled)
+            print(f"Bundled {concurrent} from {sdk_candidates[0]}")
         print(f"Skia preview plugin RUNPATH: $ORIGIN/{relative}")
     print(f"Skia preview module deployed: {target}")
 
@@ -125,12 +138,12 @@ def main() -> None:
     parser.add_argument("destination", type=Path)
     parser.add_argument("--macos-bundle", action="store_true",
                         help="destination is a .app bundle; use the signable bundle layout")
-    parser.add_argument("--qt-root", type=Path, help="Qt SDK the macOS plugin was built with")
+    parser.add_argument("--qt-root", type=Path, help="Qt SDK used to build the native plugin")
     options = parser.parse_args()
     if options.macos_bundle:
         deploy_macos_bundle_module(options.native_dir, options.destination, options.qt_root)
     else:
-        deploy_preview_module(options.native_dir, options.destination)
+        deploy_preview_module(options.native_dir, options.destination, qt_root=options.qt_root)
 
 
 if __name__ == "__main__":

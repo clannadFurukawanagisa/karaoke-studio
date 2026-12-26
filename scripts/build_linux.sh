@@ -279,7 +279,7 @@ mkdir -p "$SUG_DST"
 echo "Adding Updater and Skia sidecar..."
 install -m 0755 "$PROJECT_ROOT/krok_helper/updater_app/dist/Updater" "$APP_DIST/Updater"
 install -m 0755 "$SKIA_NATIVE_DIR/$SKIA_RENDERER_NAME" "$APP_DIST/$SKIA_RENDERER_NAME"
-"$PYTHON_BIN" -m scripts.skia_build.deployment "$SKIA_NATIVE_DIR" "$APP_DIST"
+"$PYTHON_BIN" -m scripts.skia_build.deployment "$SKIA_NATIVE_DIR" "$APP_DIST" --qt-root "$SKIA_QT_ROOT"
 
 # Newer distros ship backward-compatible libstdc++.so.6 and libgcc_s.so.1.
 # Keeping the older build-host copies breaks in-process dlopen() of host Mesa/
@@ -350,6 +350,12 @@ if [ "$SKIA_ARCH" = x64 ]; then
     echo "Qt FFmpeg no longer needs vaMapBuffer2; revalidate the compatibility shim."
     exit 1
   fi
+fi
+preview_link_log="$PROJECT_ROOT/build/linux-skia-preview-link-check.log"
+LC_ALL=C ldd -r "$preview_plugin" 2>&1 | tee "$preview_link_log"
+if grep -Eq 'undefined symbol:|=> not found' "$preview_link_log"; then
+  echo "Skia preview plugin has unresolved dependencies or symbols."
+  exit 1
 fi
 LC_ALL=C ldd -r "$APP_INTERNAL/PyQt6/Qt6/plugins/multimedia/libffmpegmediaplugin.so" 2>&1 \
   | tee "$PROJECT_ROOT/build/linux-multimedia-link-check.log"
