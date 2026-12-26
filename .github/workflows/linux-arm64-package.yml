@@ -54,7 +54,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip cmake
           python3 -m venv "$RUNNER_TEMP/aqt-venv"
-          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install "aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@bbfb1f7c0590b9eb3fa91356e75bb64fb15d3643"
+          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install aqtinstall
           "$RUNNER_TEMP/aqt-venv/bin/python" -m aqt install-qt linux_arm64 desktop 6.11.0 linux_gcc_arm64 --archives qtbase qtdeclarative icu --outputdir "$HOME/qt-krok"
 
       - name: Save Qt SDK cache
