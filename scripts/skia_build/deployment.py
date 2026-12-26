@@ -27,10 +27,21 @@ def _module_files(native_dir: Path, platform: str) -> tuple[Path, str, list[str]
 
 def deploy_preview_module(native_dir: Path, destination: Path, platform: str = sys.platform) -> None:
     source, library, data = _module_files(native_dir, platform)
+    # Linux resolves the module from the sidecar's sibling qml directory.
+    # The executable and plugin live at the app root; bundled Qt libraries live
+    # in PyInstaller's _internal tree.
     target = destination / MODULE
     target.mkdir(parents=True, exist_ok=True)
     for name in [*data, library]:
         shutil.copy2(source / name, target / name)
+    if platform == "linux":
+        contents = destination / "_internal" if (destination / "_internal").is_dir() else destination
+        qt_lib = contents / "PyQt6" / "Qt6" / "lib"
+        if not qt_lib.is_dir():
+            raise FileNotFoundError(f"应用包内未找到 PyQt6 Qt 库目录：{qt_lib}")
+        relative = Path(os.path.relpath(qt_lib, target)).as_posix()
+        subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN/{relative}", str(target / library)], check=True)
+        print(f"Skia preview plugin RUNPATH: $ORIGIN/{relative}")
     print(f"Skia preview module deployed: {target}")
 
 

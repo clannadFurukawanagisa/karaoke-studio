@@ -24,6 +24,7 @@ LOCK = REPO / "native/subtitle_renderer/skia.lock.json"
 # Kept apart: the digest of the shared lock is part of every platform's fingerprint, so an entry
 # added there would force a full Skia rebuild everywhere.
 WINDOWS_ARM64_LOCK = LOCK.with_name("skia-windows-arm64.lock.json")
+LINUX_ARM64_LOCK = LOCK.with_name("skia-linux-arm64.lock.json")
 
 
 def load_lock(system: str, arch: str) -> tuple[dict, dict]:
@@ -33,6 +34,11 @@ def load_lock(system: str, arch: str) -> tuple[dict, dict]:
     if (system, arch) == ("windows", "arm64"):
         lock["toolchains"] |= json.loads(WINDOWS_ARM64_LOCK.read_text(encoding="utf-8"))["toolchains"]
         digests["windows_arm64_lock_sha256"] = sha256(WINDOWS_ARM64_LOCK)
+    elif (system, arch) == ("linux", "arm64"):
+        extra = json.loads(LINUX_ARM64_LOCK.read_text(encoding="utf-8"))
+        for section in ("tools", "toolchains"):
+            lock[section]["linux-arm64"] = extra[section]["linux-arm64"]
+        digests["linux_arm64_lock_sha256"] = sha256(LINUX_ARM64_LOCK)
     return lock, digests
 
 

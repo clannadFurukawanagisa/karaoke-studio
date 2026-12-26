@@ -16,7 +16,9 @@ ARCHIVES = {
     ("Darwin", "arm64"): ("aarch64-apple-darwin", "ff301a55e9f51306c02eb6da76ceba6ac98109fd11dbd7a1f5b71f5794ad725c"),
     ("Darwin", "x86_64"): ("x86_64-apple-darwin", "bda20c2edb39d614830b9dc4a7dcbfaa0043ae5c246bae2f90b82e943a735e66"),
     ("Linux", "x86_64"): ("x86_64-unknown-linux-gnu", "8a04bb02a1dcd56ed060e55281df4b306ca4553a0d02b53b666063f465f2193a"),
+    ("Linux", "aarch64"): ("aarch64-unknown-linux-gnu", "32a9f397221efd12e9c07534ecbf22af17d610294b9636d4151793d6b7412b29"),
 }
+ARCHIVES["Linux", "arm64"] = ARCHIVES["Linux", "aarch64"]
 
 
 def download(url: str) -> bytes:

@@ -133,6 +133,7 @@ def test_redirect_fallback_handles_bad_location(monkeypatch) -> None:
 
 
 def test_do_check_uses_redirect_fallback(monkeypatch) -> None:
+    monkeypatch.setattr(worker, "process_arch", lambda: "x64")
     settings = UpdaterSettings()
     monkeypatch.setattr(worker, "fetch_latest_release", lambda s: (None, [("github", "u", "HTTP 403")]))
     monkeypatch.setattr(
@@ -366,24 +367,72 @@ def _assets(*names: str) -> list:
     return [worker.ReleaseAsset(name, 1, f"https://example.invalid/{name}") for name in names]
 
 
-def test_linux_picks_only_the_linux_package(monkeypatch) -> None:
-    """4.5.0 起发布 Linux 包；没有 Linux 包的旧版本绝不能回落到其他平台的 zip。"""
+def test_linux_picks_only_the_exact_architecture_package(monkeypatch) -> None:
     monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker, "process_arch", lambda: "x64")
     assert worker.current_asset_name() == "KaraokeStudio-linux.zip"
-    with_linux = replace(_release("4.5.1"), assets=_assets(
-        "KaraokeStudio-windows.zip",
-        "KaraokeStudio-macos.zip",
-        "KaraokeStudio-linux.tar.xz",
+    release = replace(_release("4.5.1"), assets=_assets(
+        "KaraokeStudio-linux-arm64.zip", "KaraokeStudio-linux-delta.zip",
+        "KaraokeStudio-linux.tar.xz", "KaraokeStudio-windows.zip",
         "KaraokeStudio-linux.zip",
     ))
-    assert with_linux.pick_primary_asset(worker.current_asset_name()).name == "KaraokeStudio-linux.zip"
-    tar_only = replace(_release("4.5.1"), assets=_assets(
-        "KaraokeStudio-windows.zip",
-        "KaraokeStudio-linux.tar.xz",
+    assert release.pick_primary_asset(worker.current_asset_name()).name == "KaraokeStudio-linux.zip"
+    missing = replace(release, assets=release.assets[:-1])
+    assert missing.pick_primary_asset(worker.current_asset_name()) is None
+    monkeypatch.setattr(worker, "process_arch", lambda: "arm64")
+    assert worker.current_asset_name() == "KaraokeStudio-linux-arm64.zip"
+    arm = replace(_release("4.5.1"), assets=_assets(
+        "KaraokeStudio-linux.zip", "KaraokeStudio-linux-arm64.zip",
     ))
-    assert tar_only.pick_primary_asset(worker.current_asset_name()) is None
-    older = replace(_release("4.4.0"), assets=_assets("KaraokeStudio-windows.zip", "KaraokeStudio-macos.zip"))
-    assert older.pick_primary_asset(worker.current_asset_name()) is None
+    assert arm.pick_primary_asset(worker.current_asset_name()).name == "KaraokeStudio-linux-arm64.zip"
+    assert replace(arm, assets=_assets("KaraokeStudio-linux.zip")).pick_primary_asset(
+        worker.current_asset_name()
+    ) is None
+
+
+def test_linux_arm64_redirect_does_not_infer_package(monkeypatch) -> None:
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker, "process_arch", lambda: "arm64")
+    monkeypatch.setattr(worker, "fetch_latest_release", lambda settings: (None, [("github", "u", "403")]))
+    monkeypatch.setattr(
+        worker, "fetch_latest_release_via_redirect",
+        lambda settings: (_release("99.0.0", tag="v99.0.0"), [("github", "u", "")]),
+    )
+    result = worker._CheckRunnable(UpdaterSettings(), manual=True)._do_check()
+    assert result.ok and not result.has_update
+    assert not result.download_candidates
+
+
+def test_cnb_optional_linux_arm64_asset_is_no_update_but_x64_is_invalid(monkeypatch) -> None:
+    monkeypatch.setattr(worker.sys, "platform", "linux")
+    monkeypatch.setattr(worker, "process_arch", lambda: "arm64")
+    payload = {
+        "tag_name": "v99.1.1",
+        "assets": [{"name": "KaraokeStudio-linux.zip", "size": 123,
+                    "digest": "sha256:" + "b" * 64}],
+    }
+    monkeypatch.setattr(worker.http_client, "get_json", lambda url, **kw: HttpResult(ok=True, body=payload))
+    settings = UpdaterSettings(source_order=["cnb", "github"])
+    result = worker._CheckRunnable(settings, manual=True)._do_check()
+    assert result.ok and not result.has_update
+    assert result.attempts == [("cnb", CNB_INDEX_URL, "")]
+    assert not result.primary_sha256 and not result.download_candidates
+
+    arm = {"name": "KaraokeStudio-linux-arm64.zip", "size": 123}
+    payload["assets"].append(arm)
+    with pytest.raises(ValueError):
+        worker._parse_cnb_index(payload)
+    arm["digest"] = "sha256:" + "c" * 64
+    result = worker._CheckRunnable(settings, manual=True)._do_check()
+    assert result.has_update and result.primary_sha256 == "c" * 64
+    assert result.primary_url.endswith("/KaraokeStudio-linux-arm64.zip")
+
+    monkeypatch.setattr(worker, "process_arch", lambda: "x64")
+    with pytest.raises(ValueError):
+        worker._parse_cnb_index({"tag_name": "v99.1.1", "assets": [
+            {"name": "KaraokeStudio-windows.zip", "size": 123,
+             "digest": "sha256:" + "b" * 64},
+        ]})
 
 
 def test_windows_asset_choice_is_unchanged(monkeypatch) -> None:

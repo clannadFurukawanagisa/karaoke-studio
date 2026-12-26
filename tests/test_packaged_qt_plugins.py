@@ -62,6 +62,49 @@ def test_macos_package_keeps_sug_sources_out_of_frameworks() -> None:
     assert '"strange_uta_game/bass/macos/libbass.dylib"' in text
 
 
+@pytest.mark.parametrize("machine,arch,qt,linker,package", [
+    ("x86_64", "x64", "gcc_64", "x86-64", "linux"),
+    ("aarch64|arm64", "arm64", "gcc_arm64", "aarch64", "linux-arm64"),
+])
+def test_linux_native_package_targets(machine, arch, qt, linker, package):
+    text = (SCRIPT.parent / "build_linux.sh").read_text(encoding="utf-8")
+    branch = text.split(f"  {machine})\n", 1)[1].split(";;", 1)[0].split()
+    assert f"SKIA_ARCH={arch}" in branch
+    assert f"QT_ARCH={qt}" in branch
+    assert f"LDCONFIG_ARCH={linker}" in branch
+    assert f"PACKAGE_ID={package}" in branch
+    assert 'DIST_PATH="$PROJECT_ROOT/dist/$PACKAGE_ID"' in text
+    assert 'APP_DIST="$DIST_PATH/$APP_NAME"' in text
+    for suffix in ("zip", "tar.xz"):
+        assert f'"KaraokeStudio-$PACKAGE_ID.{suffix}"' in text
+    assert '/$PYQT6_QT_VERSION/$QT_ARCH' in text
+    assert 'native/linux-$SKIA_ARCH-vulkan' in text
+    assert '--arch "$SKIA_ARCH" --gpu-api vulkan' in text
+    assert '--llvm-root "$SKIA_LLVM_ROOT"' in text
+    assert 'awk -v arch="$LDCONFIG_ARCH"' in text
+
+
+def test_linux_arm64_deno_pin():
+    from scripts.fetch_deno import ARCHIVES, VERSION
+
+    assert VERSION == "2.5.4"
+    for machine in ("aarch64", "arm64"):
+        assert ARCHIVES["Linux", machine] == (
+            "aarch64-unknown-linux-gnu",
+            "32a9f397221efd12e9c07534ecbf22af17d610294b9636d4151793d6b7412b29",
+        )
+
+
+def test_linux_arm64_skips_va_shim_but_checks_multimedia():
+    text = (SCRIPT.parent / "build_linux.sh").read_text(encoding="utf-8")
+    common = re.sub(r'^if \[ "\$SKIA_ARCH" = x64 \]; then\n.*?^fi$', '', text, flags=re.M | re.S)
+    for x64_only in ("linux_va_compat.c", "libkrok-va-compat.so", "libavutil.so.59", "vaMapBuffer2"):
+        assert x64_only in text and x64_only not in common
+    assert 'ldd -r "$APP_INTERNAL/PyQt6/Qt6/plugins/multimedia/libffmpegmediaplugin.so"' in common
+    assert "undefined symbol:|=> not found" in common
+    for smoke in ("spawn", "skia", "audio", "multimedia"):
+        assert f"--package-{smoke}-smoke" in common
+
 def test_linux_package_uses_host_alsa_and_patches_qt_va_symbol() -> None:
     linux_script = (SCRIPT.parent / "build_linux.sh").read_text(encoding="utf-8")
     shim = (SCRIPT.parent / "linux_va_compat.c").read_text(encoding="utf-8")

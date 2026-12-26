@@ -93,7 +93,12 @@ def required_assets(tag):
         required.add("KaraokeStudio-linux.zip")
     if version >= (4, 5, 1):
         required.add("KaraokeStudio-linux.tar.xz")
-    for name in ("KaraokeStudio-linux.zip", "KaraokeStudio-linux.tar.xz"):
+    for name in (
+        "KaraokeStudio-linux.zip",
+        "KaraokeStudio-linux.tar.xz",
+        "KaraokeStudio-linux-arm64.zip",
+        "KaraokeStudio-linux-arm64.tar.xz",
+    ):
         if name in required:
             required.add(f"{name}.sha256")
     if version > UPDATER_BOOTSTRAP_AFTER:
@@ -201,10 +206,14 @@ def verify_update_files(directory, tag, expected):
 
 
 def verify_v2_assets(directory, tag, expected):
-    """可选校验 v2 清单与差分包；旧版本没有 v2 资产时跳过。"""
-    for asset_base, platform in (("KaraokeStudio-windows", "windows-x64"),
-                                 ("KaraokeStudio-windows-arm64", "windows-arm64"),
-                                 ("KaraokeStudio-linux", "linux-x64")):
+    """校验存在的 v2 清单、全量包与差分包；各平台资产必须保持架构一致。"""
+    platforms = (
+        ("KaraokeStudio-windows", "windows-x64"),
+        ("KaraokeStudio-windows-arm64", "windows-arm64"),
+        ("KaraokeStudio-linux", "linux-x64"),
+        ("KaraokeStudio-linux-arm64", "linux-arm64"),
+    )
+    for asset_base, platform in platforms:
         manifest_name = f"{asset_base}-v2.json"
         if manifest_name not in expected:
             continue
@@ -226,8 +235,8 @@ def verify_v2_assets(directory, tag, expected):
         if not isinstance(full, dict):
             raise ValueError(f"{manifest_name} 缺少 full")
         full_name = full.get("asset")
-        if full_name not in expected:
-            raise ValueError(f"{manifest_name} 指向的全量包不在附件中：{full_name!r}")
+        if full_name != f"{asset_base}.zip" or full_name not in expected:
+            raise ValueError(f"{manifest_name} 指向的全量包不属于 {platform}：{full_name!r}")
         if (type(full.get("size")) is not int or full["size"] != expected[full_name][0]
                 or full.get("sha256") != expected[full_name][1]):
             raise ValueError(f"{manifest_name} 的 full 与全量包 {full_name} 不符")
@@ -237,9 +246,6 @@ def verify_v2_assets(directory, tag, expected):
             raise ValueError(f"{manifest_name} 的 chain 无效")
         if chain[-1].get("version") != payload.get("version") or chain[-1].get("tag") != tag:
             raise ValueError(f"{manifest_name} 的 chain 末尾版本不符")
-        # 链上每一跳的差分包随该跳自己的版本发布，客户端按 ``entry.tag`` 去那个
-        # 版本下载；只有本版这一跳（链尾）和顶层 delta 必须是本次附件。更早的跳
-        # 已随各自版本同步过，这里只核对记录本身完整。
         deltas = []
         for entry in chain:
             delta = entry.get("delta")
@@ -250,7 +256,8 @@ def verify_v2_assets(directory, tag, expected):
                 continue
             if (not isinstance(delta, dict)
                     or not isinstance(delta.get("asset"), str)
-                    or not re.fullmatch(r"KaraokeStudio-[A-Za-z0-9._-]+\.zip", delta["asset"])
+                    or not delta["asset"].startswith(f"{asset_base}-delta-")
+                    or not delta["asset"].endswith(".zip")
                     or type(delta.get("size")) is not int or delta["size"] <= 0
                     or not isinstance(delta.get("sha256"), str)
                     or not re.fullmatch(r"[0-9a-f]{64}", delta["sha256"])):
@@ -259,11 +266,13 @@ def verify_v2_assets(directory, tag, expected):
             deltas.append(payload["delta"])
         for delta in deltas:
             name = delta.get("asset") if isinstance(delta, dict) else None
-            if name not in expected:
-                raise ValueError(f"{manifest_name} 指向的差分包不在附件中：{name!r}")
+            if (not isinstance(name, str) or not name.startswith(f"{asset_base}-delta-")
+                    or not name.endswith(".zip") or name not in expected):
+                raise ValueError(f"{manifest_name} 指向的差分包不属于 {platform} 或不在附件中：{name!r}")
             if (type(delta.get("size")) is not int or delta["size"] != expected[name][0]
                     or delta.get("sha256") != expected[name][1]):
                 raise ValueError(f"{manifest_name} 的差分包 {name} 大小或 SHA-256 不符")
+
 
 
 def prepare(repo, tag, directory):

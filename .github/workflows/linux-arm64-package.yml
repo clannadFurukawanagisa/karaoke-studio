@@ -1,0 +1,257 @@
+name: Build and Release Linux ARM64 package
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to update; leave empty to build only
+        type: string
+        default: ""
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  build-linux-arm64:
+    permissions:
+      actions: write
+      contents: read
+    name: Build Linux ARM64 package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build toolchain and runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-12 ninja-build xz-utils ffmpeg libportaudio2 pulseaudio pulseaudio-utils libasound2-plugins libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libnss3 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libvulkan1 libpulse0 libgl-dev libegl-dev libxkbcommon-dev libvulkan-dev patchelf binutils
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y clang-21 lld-21
+          clang++-21 --version
+
+      - name: Restore Qt SDK
+        id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/qt-krok
+          key: qt-6.11.0-linux-arm64-qtbase-qtdeclarative-icu-v1
+
+      - name: Install Qt SDK and Python build tools
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --upgrade pip cmake
+          python3 -m venv "$RUNNER_TEMP/aqt-venv"
+          "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install "aqtinstall @ git+https://github.com/miurahr/aqtinstall.git@bbfb1f7c0590b9eb3fa91356e75bb64fb15d3643"
+          "$RUNNER_TEMP/aqt-venv/bin/python" -m aqt install-qt linux_arm64 desktop 6.11.0 linux_gcc_arm64 --archives qtbase qtdeclarative icu --outputdir "$HOME/qt-krok"
+
+      - name: Save Qt SDK cache
+        if: github.ref == 'refs/heads/main' && steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/qt-krok
+          key: qt-6.11.0-linux-arm64-qtbase-qtdeclarative-icu-v1
+
+      - name: Identify g++ version for Skia cache
+        id: libstdcxx
+        run: echo "version=$(dpkg-query -W -f='${Version}' g++-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Skia dependencies
+        id: skia-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/krok-helper/skia-deps
+          key: skia-m150-linux-arm64-${{ hashFiles('native/subtitle_renderer/skia.lock.json', 'native/subtitle_renderer/skia-linux-arm64.lock.json', 'scripts/skia_build/configuration.py') }}-${{ steps.libstdcxx.outputs.version }}
+
+      - name: Build Linux ARM64 package and Updater
+        env:
+          CI: "1"
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=krok-ci
+          pactl set-default-sink krok-ci
+          bash ./scripts/build_linux.sh
+
+      - name: Save Skia cache
+        if: github.ref == 'refs/heads/main' && steps.skia-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/krok-helper/skia-deps
+          key: ${{ steps.skia-cache.outputs.cache-primary-key }}
+
+      - name: Download previous Linux ARM64 release for delta
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          mkdir -p dist/prev
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          previous_tag="$(python3 - "$RELEASE_TAG" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          target = sys.argv[1]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          releases = json.loads(subprocess.check_output([
+              "gh", "release", "list", "--repo", repo, "--limit", "100",
+              "--json", "tagName,isDraft,isPrerelease",
+          ]))
+          found_target = False
+          previous = ""
+          for release in releases:
+              tag = release["tagName"]
+              if tag == target:
+                  found_target = True
+                  continue
+              if not found_target or release["isDraft"] or release["isPrerelease"]:
+                  continue
+              assets = json.loads(subprocess.check_output([
+                  "gh", "release", "view", tag, "--repo", repo, "--json", "assets",
+              ]))["assets"]
+              names = {asset["name"] for asset in assets}
+              if "KaraokeStudio-linux-arm64.zip" in names:
+                  previous = tag
+                  break
+          if not found_target:
+              raise SystemExit(f"目标 release 未出现在正式版列表中：{target}")
+          print(previous)
+          PY
+          )"
+          if [ -n "$previous_tag" ]; then
+            echo "KROK_PREV_TAG=$previous_tag" >> "$GITHUB_ENV"
+            previous_assets="$(gh release view "$previous_tag" --repo "$GITHUB_REPOSITORY" --json assets)"
+            if python3 -c 'import json,sys; print(any(a["name"]=="KaraokeStudio-linux-arm64.zip" for a in json.load(sys.stdin)["assets"]))' <<<"$previous_assets" | grep -q True; then
+              gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern 'KaraokeStudio-linux-arm64.zip' --dir dist/prev
+            fi
+            if python3 -c 'import json,sys; print(any(a["name"]=="KaraokeStudio-linux-arm64-v2.json" for a in json.load(sys.stdin)["assets"]))' <<<"$previous_assets" | grep -q True; then
+              gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern 'KaraokeStudio-linux-arm64-v2.json*' --dir dist/prev
+            fi
+          fi
+
+      - name: Build v2 manifest and adjacent delta
+        if: inputs.release_tag != ''
+        env:
+          KROK_SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+          KROK_SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          extra=()
+          if [ -n "${KROK_PREV_TAG:-}" ]; then extra+=(--prev-tag "$KROK_PREV_TAG"); fi
+          build/pkg-venv/bin/python scripts/build_delta.py --platform linux-arm64 --dist-root dist --prev-dir dist/prev --app-dir "dist/linux-arm64/Lin-K Lyrics" --tag "$RELEASE_TAG" "${extra[@]}" --require-signature
+
+      - name: Validate v2 release assets
+        if: inputs.release_tag != ''
+        run: |
+          test -s dist/KaraokeStudio-linux-arm64-v2.json
+          test -s dist/KaraokeStudio-linux-arm64-v2.json.sig
+
+      - name: Validate artifact set
+        run: |
+          test -s dist/KaraokeStudio-linux-arm64.tar.xz
+          test -s dist/KaraokeStudio-linux-arm64.tar.xz.sha256
+          test -s dist/KaraokeStudio-linux-arm64.zip
+          test -s dist/KaraokeStudio-linux-arm64.zip.sha256
+
+      - name: Upload Linux ARM64 package
+        if: inputs.release_tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: KaraokeStudio-linux-arm64
+          if-no-files-found: error
+          path: |
+            dist/KaraokeStudio-linux-arm64.tar.xz
+            dist/KaraokeStudio-linux-arm64.tar.xz.sha256
+            dist/KaraokeStudio-linux-arm64.zip
+            dist/KaraokeStudio-linux-arm64.zip.sha256
+
+      - name: Upload Linux ARM64 release assets
+        if: inputs.release_tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: KaraokeStudio-linux-arm64
+          if-no-files-found: error
+          path: |
+            dist/KaraokeStudio-linux-arm64.tar.xz
+            dist/KaraokeStudio-linux-arm64.tar.xz.sha256
+            dist/KaraokeStudio-linux-arm64.zip
+            dist/KaraokeStudio-linux-arm64.zip.sha256
+            dist/KaraokeStudio-linux-arm64-v2.json
+            dist/KaraokeStudio-linux-arm64-v2.json.sig
+            dist/KaraokeStudio-linux-arm64-delta-*.zip
+
+  publish:
+    name: Publish Linux ARM64 release
+    needs: build-linux-arm64
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: lin-k-release-publication
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Verify release tag and generate release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          git fetch --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          git checkout --detach "$RELEASE_TAG"
+          version="${RELEASE_TAG#v}"
+          python3 scripts/release.py notes "$version" --output release-notes.md
+          python3 scripts/release.py check-notes "$version" release-notes.md
+
+      - name: Download Linux ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: KaraokeStudio-linux-arm64
+          path: release-assets/linux-arm64
+
+      - name: Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          body_path: release-notes.md
+          overwrite_files: true
+          files: |
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64.tar.xz
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64.tar.xz.sha256
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64.zip
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64.zip.sha256
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64-v2.json
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64-v2.json.sig
+            release-assets/linux-arm64/KaraokeStudio-linux-arm64-delta-*.zip
+
+  sync-cnb:
+    name: Sync GitHub release to CNB
+    needs: publish
+    if: inputs.release_tag != ''
+    permissions:
+      actions: write
+      contents: read
+    uses: ./.github/workflows/cnb-sync.yml
+    with:
+      tag: ${{ inputs.release_tag }}
+    secrets:
+      CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
