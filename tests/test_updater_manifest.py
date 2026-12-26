@@ -31,7 +31,9 @@ def test_parse_release_fields_and_assets():
     assert len(release.assets) == 3
 
 
-def test_primary_asset_prefers_exact_published_name():
+def test_primary_asset_prefers_exact_published_name(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr("krok_helper.updater.worker.process_arch", lambda: "x64")
     release = _parse_release(_payload())
     assert release.pick_primary_asset("KaraokeStudio-windows.zip").download_url == "https://x/win"
 

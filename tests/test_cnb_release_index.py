@@ -231,6 +231,83 @@ class TestCNBV2Assets(TestCase):
             sync.verify_v2_assets(Path(tmp), "v4.4.0", {"KaraokeStudio-windows.zip": (1, "0" * 64)})
 
 
+    def setUp(self):
+        self._temp = TemporaryDirectory()
+        self.tmpdir = self._temp.name
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+class TestCNBArm64Assets(TestCase):
+    def test_linux_arm64_v2_manifest_rejects_x64_full_package(self):
+        tag = "v4.6.0"
+        base = "KaraokeStudio-linux-arm64"
+        manifest_name = f"{base}-v2.json"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrong_full = root / "KaraokeStudio-linux.zip"
+            wrong_full.write_bytes(b"x64")
+            manifest = {
+                "schema": 2, "platform": "linux-arm64", "version": "4.6.0", "tag": tag,
+                "files": {"Lin-K Lyrics": {"sha256": "1" * 64, "size": 1}},
+                "full": {
+                    "asset": wrong_full.name,
+                    "sha256": hashlib.sha256(b"x64").hexdigest(),
+                    "size": wrong_full.stat().st_size,
+                },
+                "chain": [{"version": "4.6.0", "tag": tag, "delta": None}],
+                "delta": None,
+            }
+            path = root / manifest_name
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            expected = {
+                manifest_name: (path.stat().st_size, "0" * 64),
+                manifest_name + ".sig": (3, "0" * 64),
+                wrong_full.name: (wrong_full.stat().st_size, hashlib.sha256(b"x64").hexdigest()),
+            }
+            with self.assertRaisesRegex(ValueError, "不属于 linux-arm64"):
+                sync.verify_v2_assets(root, tag, expected)
+
+    def test_linux_arm64_v2_manifest_rejects_x64_delta(self):
+        tag = "v4.6.0"
+        base = "KaraokeStudio-linux-arm64"
+        manifest_name = f"{base}-v2.json"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            full = b"arm64 package"
+            wrong_delta = b"x64 delta"
+            full_path = root / f"{base}.zip"
+            full_path.write_bytes(full)
+            delta_name = "KaraokeStudio-linux-delta-v4.5.7-to-v4.6.0.zip"
+            (root / delta_name).write_bytes(wrong_delta)
+            payload = {
+                "schema": 2, "platform": "linux-arm64", "version": "4.6.0", "tag": tag,
+                "files": {"Lin-K Lyrics": {"sha256": "1" * 64, "size": 1}},
+                "full": {"asset": full_path.name, "sha256": hashlib.sha256(full).hexdigest(), "size": len(full)},
+                "chain": [
+                    {"version": "4.5.7", "tag": "v4.5.7", "delta": None},
+                    {"version": "4.6.0", "tag": tag, "delta": {
+                        "asset": delta_name, "sha256": hashlib.sha256(wrong_delta).hexdigest(),
+                        "size": len(wrong_delta),
+                    }},
+                ],
+                "delta": {
+                    "asset": delta_name, "sha256": hashlib.sha256(wrong_delta).hexdigest(),
+                    "size": len(wrong_delta),
+                },
+            }
+            manifest_path = root / manifest_name
+            manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+            expected = {
+                manifest_name: (manifest_path.stat().st_size, "0" * 64),
+                manifest_name + ".sig": (3, "0" * 64),
+                full_path.name: (len(full), hashlib.sha256(full).hexdigest()),
+                delta_name: (len(wrong_delta), hashlib.sha256(wrong_delta).hexdigest()),
+            }
+            with self.assertRaisesRegex(ValueError, "不属于 linux-arm64"):
+                sync.verify_v2_assets(root, tag, expected)
+
+
 class TestCNBRequiredAssets(TestCase):
     def test_updater_bootstrap_is_required_after_4_5_6(self):
         """引导资产从 4.5.6 之后成为必需，历史 tag 不受影响。"""
@@ -242,6 +319,11 @@ class TestCNBRequiredAssets(TestCase):
             assert sync.UPDATER_PART_ASSET in required
         # 既有门槛不受影响：Linux zip 的旁车仍按原规则要求。
         assert "KaraokeStudio-linux.zip.sha256" in sync.required_assets("v4.5.1")
+        arm64 = sync.required_assets("v4.6.0")
+        assert "KaraokeStudio-linux-arm64.zip" in arm64
+        assert "KaraokeStudio-linux-arm64.zip.sha256" in arm64
+        assert "KaraokeStudio-linux-arm64.tar.xz" in arm64
+        assert "KaraokeStudio-linux-arm64.tar.xz.sha256" in arm64
 
 class TestCNBUpdaterBootstrap(TestCase):
     def _assets(self, root: Path, entries: dict[str, bytes] | None = None) -> tuple[Path, dict]:
@@ -289,4 +371,3 @@ class TestCNBUpdaterBootstrap(TestCase):
             expected[sync.UPDATER_PART_ASSET] = ((root / sync.UPDATER_PART_ASSET).stat().st_size, "0" * 64)
             with self.assertRaisesRegex(ValueError, "只含"):
                 sync.verify_update_files(root, "v4.5.7", expected)
-

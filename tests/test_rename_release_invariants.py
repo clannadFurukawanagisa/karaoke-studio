@@ -25,6 +25,8 @@ def test_release_asset_names_keep_the_pre_rename_prefix() -> None:
         "KaraokeStudio-windows.zip",
         "KaraokeStudio-windows-arm64.zip",
         "KaraokeStudio-macos.zip",
+        "KaraokeStudio-linux.zip",
+        "KaraokeStudio-linux-arm64.zip",
     }
 
 

@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# Build the Linux x86_64 package (4.5.0+): PyInstaller onedir + Skia sidecar
-# + GUI Updater, packed as KaraokeStudio-linux.tar.xz (recommended for manual
-# extraction, preserving POSIX modes/symlinks across desktop archive managers)
-# and KaraokeStudio-linux.zip (used by the in-app updater).
-#
-# Build on the oldest supported glibc (CI: ubuntu-22.04); the package runs on
-# that distribution or newer. Requirements on the build machine:
-#   - Python 3.12 with pip, clang 21.1.8 (skia.lock.json), cmake/ninja
-#   - Qt 6.11.0 gcc_64 SDK with qtbase + qtdeclarative (SKIA_QT_ROOT)
-#   - libportaudio2 (bundled for users without it), patchelf, binutils, ffmpeg
+# Build native x86_64 or ARM64 Linux packages (PyInstaller + Skia + Updater).
+# Use tar.xz for manual extraction (POSIX modes/symlinks) and ZIP for updates.
+# Build on the oldest supported glibc (Ubuntu 22.04 x64, 24.04 ARM64).
+#   - Python 3.12 with pip, clang 21.1.8 (optional SKIA_LLVM_ROOT), cmake/ninja
+#   - Qt 6.11.0 gcc_64 or gcc_arm64 SDK with qtbase + qtdeclarative (SKIA_QT_ROOT)
+#   - libportaudio2, ffmpeg; x64 also needs patchelf and binutils
 #   - a default audio output (CI uses a PulseAudio null sink)
 set -euo pipefail
 
@@ -21,25 +17,39 @@ cd "$PROJECT_ROOT"
 BASE_PYTHON="${PYTHON_BIN:-python3}"
 PYTHON_BIN="$PROJECT_ROOT/build/pkg-venv/bin/python"
 APP_NAME="Lin-K Lyrics"
-DIST_PATH="$PROJECT_ROOT/dist/linux"
-WORK_PATH="$PROJECT_ROOT/build/pyinstaller-linux"
-SPEC_PATH="$PROJECT_ROOT/build/spec-linux"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  x86_64)
+    SKIA_ARCH=x64
+    QT_ARCH=gcc_64
+    LDCONFIG_ARCH=x86-64
+    PACKAGE_ID=linux
+    ;;
+  aarch64|arm64)
+    SKIA_ARCH=arm64
+    QT_ARCH=gcc_arm64
+    LDCONFIG_ARCH=aarch64
+    PACKAGE_ID=linux-arm64
+    ;;
+  *)
+    echo "Unsupported Linux architecture: $HOST_ARCH" >&2
+    exit 1
+    ;;
+esac
+DIST_PATH="$PROJECT_ROOT/dist/$PACKAGE_ID"
+WORK_PATH="$PROJECT_ROOT/build/pyinstaller-$PACKAGE_ID"
+SPEC_PATH="$PROJECT_ROOT/build/spec-$PACKAGE_ID"
 APP_DIST="$DIST_PATH/$APP_NAME"
 APP_INTERNAL="$APP_DIST/_internal"
-ASSET_NAME="KaraokeStudio-linux.zip"
-TAR_ASSET_NAME="KaraokeStudio-linux.tar.xz"
+ASSET_NAME="KaraokeStudio-$PACKAGE_ID.zip"
+TAR_ASSET_NAME="KaraokeStudio-$PACKAGE_ID.tar.xz"
 SUG_SRC="$PROJECT_ROOT/krok_helper/lyrics_timing/src"
 SUG_PACKAGE="$SUG_SRC/strange_uta_game"
 PYQT6_BINDING_VERSION="6.11.0"
 PYQT6_QT_VERSION="6.11.0"
-SKIA_QT_ROOT="${SKIA_QT_ROOT:-$HOME/qt-krok/$PYQT6_QT_VERSION/gcc_64}"
-SKIA_NATIVE_DIR="$HOME/.cache/krok-helper/skia-deps/native/linux-x64-vulkan"
+SKIA_QT_ROOT="${SKIA_QT_ROOT:-$HOME/qt-krok/$PYQT6_QT_VERSION/$QT_ARCH}"
+SKIA_NATIVE_DIR="$HOME/.cache/krok-helper/skia-deps/native/linux-$SKIA_ARCH-vulkan"
 SKIA_RENDERER_NAME="krok_skia_subtitle_renderer"
-
-if [ "$(uname -m)" != "x86_64" ]; then
-  echo "Only x86_64 Linux packages are built (got $(uname -m))."
-  exit 1
-fi
 
 EXCLUDED_MODULES=(
   krok_helper.updater.macos_controller
@@ -122,7 +132,9 @@ PY
 # sounddevice finds PortAudio through the system; the package ships a copy for
 # users who have not installed libportaudio2 (see linux_portaudio_rthook.py).
 # Consume all of ldconfig -p so set -o pipefail does not fail on SIGPIPE.
-PORTAUDIO_LIB="${PORTAUDIO_LIB:-$(/sbin/ldconfig -p | awk '/libportaudio\.so\.2 \(.*x86-64/ && !p {p=$NF} END {if (p) print p}')}"
+PORTAUDIO_LIB="${PORTAUDIO_LIB:-$(/sbin/ldconfig -p | awk -v arch="$LDCONFIG_ARCH" '
+  $1 == "libportaudio.so.2" && index(tolower($2), "," arch ")") && !p {p=$NF}
+  END {if (p) print p}')}"
 if [ -z "$PORTAUDIO_LIB" ] || [ ! -f "$PORTAUDIO_LIB" ]; then
   echo "libportaudio.so.2 not found. Install libportaudio2 or set PORTAUDIO_LIB."
   exit 1
@@ -144,14 +156,22 @@ else
     echo "Qt $PYQT6_QT_VERSION SDK not found at $SKIA_QT_ROOT (set SKIA_QT_ROOT)."
     exit 1
   fi
-  "$BASE_PYTHON" scripts/build_skia_renderer.py --platform linux --arch x64 --gpu-api vulkan --qt-root "$SKIA_QT_ROOT"
+  SKIA_ARGS=(--platform linux --arch "$SKIA_ARCH" --gpu-api vulkan --qt-root "$SKIA_QT_ROOT")
+  if [ -n "${SKIA_LLVM_ROOT:-}" ]; then
+    SKIA_ARGS+=(--llvm-root "$SKIA_LLVM_ROOT")
+  fi
+  "$BASE_PYTHON" scripts/build_skia_renderer.py "${SKIA_ARGS[@]}"
 fi
 
 echo "Building GUI Updater..."
 "$PYTHON_BIN" krok_helper/updater_app/build_updater.py
 
 echo "Checking Linux packaging tools..."
-for tool in patchelf objdump ffmpeg; do
+TOOLS=(ffmpeg patchelf)
+if [ "$SKIA_ARCH" = x64 ]; then
+  TOOLS+=(objdump)
+fi
+for tool in "${TOOLS[@]}"; do
   command -v "$tool" >/dev/null || { echo "$tool is required."; exit 1; }
 done
 
@@ -220,30 +240,30 @@ done
 echo "Building Linux package..."
 "$PYTHON_BIN" -m PyInstaller "${PYINSTALLER_ARGS[@]}" app.py
 
-# Qt 6.11's FFmpeg requests vaMapBuffer2, but its bundled VA stub only exports
-# vaMapBuffer. Add the ABI-compatible default-flags entry point beside Qt's
-# libavutil and make it an explicit dependency so the loader resolves it before
-# multimedia initialization (including software decoding).
-echo "Adding the Qt FFmpeg VA compatibility shim..."
-if command -v cc >/dev/null 2>&1; then
-  C_COMPILER=cc
-elif command -v gcc-12 >/dev/null 2>&1; then
-  C_COMPILER=gcc-12
-else
-  echo "A C compiler (cc or gcc-12) is required for the Qt VA compatibility shim."
-  exit 1
+if [ "$SKIA_ARCH" = x64 ]; then
+  # The x64 Qt FFmpeg requests vaMapBuffer2, but Qt's VA stub only exports
+  # vaMapBuffer. ARM64 does not require this shim or a specific libavutil ABI.
+  echo "Adding the Qt FFmpeg VA compatibility shim..."
+  if command -v cc >/dev/null 2>&1; then
+    C_COMPILER=cc
+  elif command -v gcc-12 >/dev/null 2>&1; then
+    C_COMPILER=gcc-12
+  else
+    echo "A C compiler (cc or gcc-12) is required for the Qt VA compatibility shim."
+    exit 1
+  fi
+  FFMPEG_AVUTIL="$APP_INTERNAL/PyQt6/Qt6/lib/libavutil.so.59"
+  if [ ! -f "$FFMPEG_AVUTIL" ]; then
+    echo "Qt FFmpeg libavutil.so.59 was not collected."
+    exit 1
+  fi
+  VA_COMPAT_LIB="$(dirname "$FFMPEG_AVUTIL")/libkrok-va-compat.so"
+  "$C_COMPILER" -shared -fPIC -O2 -Wl,-soname,libkrok-va-compat.so \
+    "$PROJECT_ROOT/scripts/linux_va_compat.c" -o "$VA_COMPAT_LIB"
+  install -m 0755 "$VA_COMPAT_LIB" "$APP_INTERNAL/libkrok-va-compat.so"
+  patchelf --add-needed libkrok-va-compat.so "$FFMPEG_AVUTIL"
+  patchelf --set-rpath '$ORIGIN:$ORIGIN/../../..' "$FFMPEG_AVUTIL"
 fi
-FFMPEG_AVUTIL="$APP_INTERNAL/PyQt6/Qt6/lib/libavutil.so.59"
-if [ ! -f "$FFMPEG_AVUTIL" ]; then
-  echo "Qt FFmpeg libavutil.so.59 was not collected."
-  exit 1
-fi
-VA_COMPAT_LIB="$(dirname "$FFMPEG_AVUTIL")/libkrok-va-compat.so"
-"$C_COMPILER" -shared -fPIC -O2 -Wl,-soname,libkrok-va-compat.so \
-  "$PROJECT_ROOT/scripts/linux_va_compat.c" -o "$VA_COMPAT_LIB"
-install -m 0755 "$VA_COMPAT_LIB" "$APP_INTERNAL/libkrok-va-compat.so"
-patchelf --add-needed libkrok-va-compat.so "$FFMPEG_AVUTIL"
-patchelf --set-rpath '$ORIGIN:$ORIGIN/../../..' "$FFMPEG_AVUTIL"
 
 # The embedded AI timing worker runs SUG sources in an external interpreter
 # (runpy), so the bundle needs the real .py tree, as on macOS.
@@ -261,9 +281,8 @@ install -m 0755 "$PROJECT_ROOT/krok_helper/updater_app/dist/Updater" "$APP_DIST/
 install -m 0755 "$SKIA_NATIVE_DIR/$SKIA_RENDERER_NAME" "$APP_DIST/$SKIA_RENDERER_NAME"
 "$PYTHON_BIN" -m scripts.skia_build.deployment "$SKIA_NATIVE_DIR" "$APP_DIST"
 
-# Build on Ubuntu 22.04 (oldest supported glibc); newer distros ship a
-# backward-compatible libstdc++.so.6 and libgcc_s.so.1. Keeping the older
-# Ubuntu 22.04 copies in _internal/ breaks in-process dlopen() of host Mesa/
+# Newer distros ship backward-compatible libstdc++.so.6 and libgcc_s.so.1.
+# Keeping the older build-host copies breaks in-process dlopen() of host Mesa/
 # Vulkan/PipeWire plugins that require newer GLIBCXX/CXXABI symbols.
 echo "Removing bundled libstdc++.so.6 and libgcc_s.so.1..."
 rm -f "$APP_INTERNAL"/libstdc++.so.6* "$APP_INTERNAL"/libgcc_s.so.1*
@@ -277,8 +296,6 @@ echo "Validating Linux package contents..."
 REQUIRED_ROOT=("$APP_NAME" "Updater" "$SKIA_RENDERER_NAME")
 REQUIRED_INTERNAL=(
   "libportaudio.so.2"
-  "libkrok-va-compat.so"
-  "PyQt6/Qt6/lib/libkrok-va-compat.so"
   "krok_helper/assets/logo/logo.jpg"
   "krok_helper/assets/platforms/youtube.svg"
   "krok_helper/assets/i18n/workbench.json"
@@ -294,6 +311,12 @@ REQUIRED_INTERNAL=(
   "strange_uta_game/resource/sounds/press.wav"
   "tools/deno/deno"
 )
+if [ "$SKIA_ARCH" = x64 ]; then
+  REQUIRED_INTERNAL+=("libkrok-va-compat.so" "PyQt6/Qt6/lib/libkrok-va-compat.so")
+fi
+if [ "$SKIA_ARCH" = arm64 ]; then
+  REQUIRED_INTERNAL+=("qml/Krok/SubtitleSkia/libsubtitle_skia_preview.so")
+fi
 missing=0
 for rel in "${REQUIRED_ROOT[@]}"; do
   if [ ! -x "$APP_DIST/$rel" ]; then echo "Missing executable: $APP_DIST/$rel"; missing=1; fi
@@ -311,6 +334,13 @@ for forbidden_lib in libstdc++.so.6 libgcc_s.so.1; do
     echo "$forbidden_lib must not be bundled in $APP_NAME"; missing=1
   fi
 done
+if [ "$SKIA_ARCH" = arm64 ]; then
+  preview_plugin="$APP_INTERNAL/qml/Krok/SubtitleSkia/libsubtitle_skia_preview.so"
+  if ! patchelf --print-rpath "$preview_plugin" | grep -Fq '$ORIGIN/../../../PyQt6/Qt6/lib'; then
+    echo "Skia preview plugin is missing its bundled Qt RUNPATH."
+    exit 1
+  fi
+fi
 if [ "$missing" -ne 0 ]; then
   exit 1
 fi
@@ -318,14 +348,16 @@ if [ -e "$APP_INTERNAL/libasound.so.2" ]; then
   echo "Host ALSA library must not be shadowed by a bundled libasound.so.2."
   exit 1
 fi
-if ! objdump -T "$FFMPEG_AVUTIL" | grep 'DF \*UND\*.*vaMapBuffer2' >/dev/null; then
-  echo "Qt FFmpeg no longer needs vaMapBuffer2; revalidate the compatibility shim."
-  exit 1
+if [ "$SKIA_ARCH" = x64 ]; then
+  if ! objdump -T "$FFMPEG_AVUTIL" | grep 'DF \*UND\*.*vaMapBuffer2' >/dev/null; then
+    echo "Qt FFmpeg no longer needs vaMapBuffer2; revalidate the compatibility shim."
+    exit 1
+  fi
 fi
-ldd -r "$APP_INTERNAL/PyQt6/Qt6/plugins/multimedia/libffmpegmediaplugin.so" 2>&1 \
+LC_ALL=C ldd -r "$APP_INTERNAL/PyQt6/Qt6/plugins/multimedia/libffmpegmediaplugin.so" 2>&1 \
   | tee "$PROJECT_ROOT/build/linux-multimedia-link-check.log"
-if grep -q 'undefined symbol: vaMapBuffer2' "$PROJECT_ROOT/build/linux-multimedia-link-check.log"; then
-  echo "Qt FFmpeg VA symbol validation failed."
+if grep -Eq 'undefined symbol:|=> not found' "$PROJECT_ROOT/build/linux-multimedia-link-check.log"; then
+  echo "Qt FFmpeg plugin has unresolved dependencies or symbols."
   exit 1
 fi
 echo "Package content validation passed."

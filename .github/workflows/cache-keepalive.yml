@@ -134,6 +134,7 @@ jobs:
         with:
           sparse-checkout: |
             native/subtitle_renderer/skia.lock.json
+            native/subtitle_renderer/skia-linux-arm64.lock.json
             scripts/skia_build/configuration.py
           sparse-checkout-cone-mode: false
 
@@ -144,6 +145,14 @@ jobs:
           key: qt-6.11.0-linux-qtbase-qtdeclarative-icu-v2
           lookup-only: true
           fail-on-cache-miss: true
+
+      - name: Look up Linux ARM64 Qt SDK
+        id: linux-arm64-qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/qt-krok
+          key: qt-6.11.0-linux-arm64-qtbase-qtdeclarative-icu-v1
+          lookup-only: true
 
       # release.yml 会把 g++-12 装到仓库里的最新版并写进缓存键，这里查同一个版本。
       - name: Identify the C++ standard library for the Skia cache
@@ -169,3 +178,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+
+  linux-arm64:
+    name: Linux ARM64 caches
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout cache key files
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            native/subtitle_renderer/skia.lock.json
+            native/subtitle_renderer/skia-linux-arm64.lock.json
+            scripts/skia_build/configuration.py
+          sparse-checkout-cone-mode: false
+
+      - name: Install g++-12 for the Skia cache key
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-12
+
+      - name: Identify the C++ standard library for the Skia cache
+        id: libstdcxx
+        run: echo "version=$(dpkg-query -W -f='${Version}' g++-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Look up Linux ARM64 Qt SDK
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/qt-krok
+          key: qt-6.11.0-linux-arm64-qtbase-qtdeclarative-icu-v1
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Look up Linux ARM64 Skia dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/krok-helper/skia-deps
+          key: skia-m150-linux-arm64-${{ hashFiles('native/subtitle_renderer/skia.lock.json', 'native/subtitle_renderer/skia-linux-arm64.lock.json', 'scripts/skia_build/configuration.py') }}-${{ steps.libstdcxx.outputs.version }}
+          lookup-only: true
+          fail-on-cache-miss: true

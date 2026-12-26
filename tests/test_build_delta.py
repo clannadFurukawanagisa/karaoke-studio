@@ -19,6 +19,35 @@ from tests.updater_v2_fixtures import (
 )
 
 
+@pytest.mark.parametrize("arch,base", [
+    ("x64", "KaraokeStudio-linux"),
+    ("arm64", "KaraokeStudio-linux-arm64"),
+])
+def test_linux_manifest_matches_process_arch_and_includes_modes(tmp_path, monkeypatch, arch, base):
+    from tests.updater_v2_fixtures import load_build_delta
+
+    builder = load_build_delta()
+    seed, public = keypair()
+    key_env(seed, monkeypatch)
+    monkeypatch.setattr(builder, "file_mode", lambda path: 0o755)
+    app = tmp_path / "Lin-K Lyrics"
+    app.mkdir()
+    (app / "Lin-K Lyrics").write_bytes(b"app")
+    (app / "Updater").write_bytes(b"updater")
+    make_full_zip(app, tmp_path / f"{base}.zip")
+    assert builder.main([
+        "--platform", f"linux-{arch}", "--dist-root", str(tmp_path), "--require-signature",
+    ]) == 0
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr("krok_helper.process_arch.process_arch", lambda: arch)
+    assert M.platform_key() == f"linux-{arch}"
+    raw = (tmp_path / f"{base}-v2.json").read_bytes()
+    sig = (tmp_path / f"{base}-v2.json.sig").read_text()
+    parsed = M.parse_manifest(raw, signature=sig, public_key=public)
+    assert parsed.full.asset == f"{base}.zip"
+    assert parsed.files["Updater"].mode == 0o755
+
+
 def test_first_v2_release_builds_delta_from_legacy_full_zip(tmp_path, monkeypatch):
     seed, public = keypair()
     key_env(seed, monkeypatch)

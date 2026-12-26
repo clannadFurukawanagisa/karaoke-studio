@@ -6,7 +6,7 @@ from urllib.parse import quote
 REPO_OWNER = "karaoke-studio"
 REPO_NAME = "karaoke-studio"
 
-CNB_RELEASES = "https://cnb.cool/lin-k-lyrics/lin-k-releases/-/releases"
+CNB_RELEASES = "https://cnb.cool/clannadFurukawaNagisa/lin-k-releases/-/releases"
 CNB_INDEX_URL = f"{CNB_RELEASES}/latest/download/update-index.json"
 
 SourceId = Literal["cnb", "github"]

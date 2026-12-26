@@ -3,7 +3,8 @@
 The script runs after the normal platform build has produced the full package
 and the unpacked application directory.  It is platform-neutral: pass
 ``--platform windows-x64`` with ``dist/windows``, ``--platform windows-arm64``
-with ``dist/windows-arm64`` or ``--platform linux-x64`` with ``dist/linux``.
+with ``dist/windows-arm64``, ``--platform linux-x64`` with ``dist/linux`` or
+``--platform linux-arm64`` with ``dist/linux-arm64``.
 
 Windows CI passes ``--tree-dir dist/windows/release-tree/Lin-K Lyrics`` and
 ``--files-index dist/windows/release-tree-files.json`` so the v2 manifest and
@@ -60,16 +61,19 @@ ASSET_BASES = {
     "windows-x64": "KaraokeStudio-windows",
     "windows-arm64": "KaraokeStudio-windows-arm64",
     "linux-x64": "KaraokeStudio-linux",
+    "linux-arm64": "KaraokeStudio-linux-arm64",
 }
 APP_DIR_NAMES = {
     "windows-x64": "Lin-K Lyrics",
     "windows-arm64": "Lin-K Lyrics",
     "linux-x64": "Lin-K Lyrics",
+    "linux-arm64": "Lin-K Lyrics",
 }
 UPDATER_NAMES = {
     "windows-x64": "Updater.exe",
     "windows-arm64": "Updater.exe",
     "linux-x64": "Updater",
+    "linux-arm64": "Updater",
 }
 LOCAL_MANIFEST_NAMES = {
     "_internal/.installed_manifest.json",
@@ -551,7 +555,7 @@ def run(args) -> int:
         "files": {rel: {
             "sha256": entry.sha256,
             "size": entry.size,
-            **({"mode": entry.mode} if platform == "linux-x64" else {}),
+            **({"mode": entry.mode} if platform.startswith("linux-") else {}),
             **({"symlink": entry.symlink} if entry.symlink is not None else {}),
         } for rel, entry in sorted(new_entries.items())},
         "runtime_files": runtime_files(new_entries),

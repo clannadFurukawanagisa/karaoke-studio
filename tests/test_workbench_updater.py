@@ -51,7 +51,7 @@ def test_workbench_updater_source_urls_drop_gh_proxy() -> None:
     release_urls = build_release_urls(["github", "gh-proxy"], "v3.0.2", "app.zip")
     assert release_urls == [
         ("github", "https://github.com/karaoke-studio/karaoke-studio/releases/download/v3.0.2/app.zip"),
-        ("cnb", "https://cnb.cool/lin-k-lyrics/lin-k-releases/-/releases/download/v3.0.2/app.zip"),
+        ("cnb", "https://cnb.cool/clannadFurukawaNagisa/lin-k-releases/-/releases/download/v3.0.2/app.zip"),
     ]
     api_urls = build_api_urls(["github", "gh-proxy"])
     assert [source for source, _ in api_urls] == ["github", "cnb"]
