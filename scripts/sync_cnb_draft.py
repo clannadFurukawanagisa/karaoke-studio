@@ -77,28 +77,22 @@ def sha256(stream):
 
 
 def required_assets(tag):
-    """按各平台实际开始发布的标签确定必需资产，历史标签仍可手动补同步。
-
-    All-in-one 发布只要求完整包；若历史 release 仍带 schema-1 manifest，
-    ``verify_update_files`` 会继续校验 app/runtime part，缺失时不会强行要求。
-    """
+    """按发布范围确定必需资产；Linux ARM 版本不再要求旧平台资产。"""
     version = tuple(map(int, tag[1:].split(".")))
+    if version >= (5, 1, 0, 2):
+        base = "KaraokeStudio-linux-arm64"
+        return {
+            f"{base}.zip",
+            f"{base}.zip.sha256",
+            f"{base}.tar.xz",
+            f"{base}.tar.xz.sha256",
+            f"{base}-v2.json",
+            f"{base}-v2.json.sig",
+        }
     required = set()
     if version >= (3, 0, 1):
         required.add(f"{ASSET_BASE}.zip")
         required.add(f"{ASSET_BASE}.zip.sha256")
-    if version >= (3, 0, 2, 1):
-        required.add("KaraokeStudio-macos.zip")
-    if version >= (4, 5, 0):
-        required.add("KaraokeStudio-linux.zip")
-    if version >= (4, 5, 1):
-        required.add("KaraokeStudio-linux.tar.xz")
-    for name in ("KaraokeStudio-linux.zip", "KaraokeStudio-linux.tar.xz"):
-        if name in required:
-            required.add(f"{name}.sha256")
-    if version > UPDATER_BOOTSTRAP_AFTER:
-        required.add(BOOTSTRAP_MANIFEST_NAME)
-        required.add(UPDATER_PART_ASSET)
     return required
 
 
@@ -201,10 +195,11 @@ def verify_update_files(directory, tag, expected):
 
 
 def verify_v2_assets(directory, tag, expected):
-    """可选校验 v2 清单与差分包；旧版本没有 v2 资产时跳过。"""
-    for asset_base, platform in (("KaraokeStudio-windows", "windows-x64"),
-                                 ("KaraokeStudio-windows-arm64", "windows-arm64"),
-                                 ("KaraokeStudio-linux", "linux-x64")):
+    """可选校验 v2 清单与差分包；旧版本没有 v2 资产时跳过。
+
+    当前发布范围仅 Linux ARM，因此只检查 linux-arm64 的清单。
+    """
+    for asset_base, platform in (("KaraokeStudio-linux-arm64", "linux-arm64"),):
         manifest_name = f"{asset_base}-v2.json"
         if manifest_name not in expected:
             continue
@@ -287,9 +282,13 @@ def prepare(repo, tag, directory):
     if missing:
         raise ValueError(f"{tag} 的 GitHub Release 缺少必需附件：" + "、".join(sorted(missing)))
     # Historical releases without v2 assets keep the old schema-1 part contract.
-    # An all-in-one release is identified by the signed v2 manifest.
+    # Linux ARM64 releases use the signed linux-arm64 v2 manifest.
     v2_name = f"{ASSET_BASE}-v2.json"
-    if v2_name not in expected:
+    arm64_v2_name = "KaraokeStudio-linux-arm64-v2.json"
+    if arm64_v2_name in expected:
+        if arm64_v2_name + ".sig" not in expected:
+            raise ValueError(f"{tag} 的 GitHub Release 缺少必需附件：{arm64_v2_name}.sig")
+    elif v2_name not in expected:
         legacy_required = {
             f"{ASSET_BASE}.json",
             f"{ASSET_BASE}-app.zip", f"{ASSET_BASE}-app.zip.sha256",

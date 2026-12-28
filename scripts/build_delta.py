@@ -60,16 +60,19 @@ ASSET_BASES = {
     "windows-x64": "KaraokeStudio-windows",
     "windows-arm64": "KaraokeStudio-windows-arm64",
     "linux-x64": "KaraokeStudio-linux",
+    "linux-arm64": "KaraokeStudio-linux-arm64",
 }
 APP_DIR_NAMES = {
     "windows-x64": "Lin-K Lyrics",
     "windows-arm64": "Lin-K Lyrics",
     "linux-x64": "Lin-K Lyrics",
+    "linux-arm64": "Lin-K Lyrics",
 }
 UPDATER_NAMES = {
     "windows-x64": "Updater.exe",
     "windows-arm64": "Updater.exe",
     "linux-x64": "Updater",
+    "linux-arm64": "Updater",
 }
 LOCAL_MANIFEST_NAMES = {
     "_internal/.installed_manifest.json",

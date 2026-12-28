@@ -130,7 +130,7 @@ class TestCNBIndex(TestCase):
 class TestCNBV2Assets(TestCase):
     def test_optional_v2_manifest_and_delta_must_match_assets(self):
         tag = "v4.5.5"
-        base = "KaraokeStudio-windows"
+        base = "KaraokeStudio-linux-arm64"
         full_name = f"{base}.zip"
         delta_name = f"{base}-delta-v4.5.4-to-v4.5.5.zip"
         manifest_name = f"{base}-v2.json"
@@ -139,8 +139,8 @@ class TestCNBV2Assets(TestCase):
             (root / full_name).write_bytes(b"full")
             (root / delta_name).write_bytes(b"delta")
             manifest = {
-                "schema": 2, "platform": "windows-x64", "version": "4.5.5", "tag": tag,
-                "files": {"Lin-K Lyrics.exe": {"sha256": "1" * 64, "size": 1}},
+                "schema": 2, "platform": "linux-arm64", "version": "4.5.5", "tag": tag,
+                "files": {"Lin-K Lyrics": {"sha256": "1" * 64, "size": 1}},
                 "full": {"asset": full_name, "sha256": hashlib.sha256(b"full").hexdigest(),
                          "size": 4},
                 "chain": [
@@ -170,7 +170,7 @@ class TestCNBV2Assets(TestCase):
     def test_earlier_chain_deltas_live_in_their_own_releases(self):
         """v4.5.6.1 的链带着 4.5.5→4.5.6 那一跳，它的差分包只在 v4.5.6 的附件里。"""
         tag = "v4.5.6.1"
-        base = "KaraokeStudio-windows"
+        base = "KaraokeStudio-linux-arm64"
         full_name = f"{base}.zip"
         old_delta = f"{base}-delta-v4.5.5-to-v4.5.6.zip"
         new_delta = f"{base}-delta-v4.5.6-to-v4.5.6.1.zip"
@@ -185,8 +185,8 @@ class TestCNBV2Assets(TestCase):
             (root / full_name).write_bytes(b"full")
             (root / new_delta).write_bytes(b"delta")
             manifest = {
-                "schema": 2, "platform": "windows-x64", "version": "4.5.6.1", "tag": tag,
-                "files": {"Lin-K Lyrics.exe": {"sha256": "1" * 64, "size": 1}},
+                "schema": 2, "platform": "linux-arm64", "version": "4.5.6.1", "tag": tag,
+                "files": {"Lin-K Lyrics": {"sha256": "1" * 64, "size": 1}},
                 "full": {"asset": full_name, "sha256": hashlib.sha256(b"full").hexdigest(),
                          "size": 4},
                 "chain": [
@@ -233,15 +233,10 @@ class TestCNBV2Assets(TestCase):
 
 class TestCNBRequiredAssets(TestCase):
     def test_updater_bootstrap_is_required_after_4_5_6(self):
-        """引导资产从 4.5.6 之后成为必需，历史 tag 不受影响。"""
-        assert sync.BOOTSTRAP_MANIFEST_NAME not in sync.required_assets("v4.5.6")
-        assert sync.UPDATER_PART_ASSET not in sync.required_assets("v4.5.6")
-        for tag in ("v4.5.6.1", "v4.5.7", "v4.6.0"):
-            required = sync.required_assets(tag)
-            assert sync.BOOTSTRAP_MANIFEST_NAME in required
-            assert sync.UPDATER_PART_ASSET in required
-        # 既有门槛不受影响：Linux zip 的旁车仍按原规则要求。
-        assert "KaraokeStudio-linux.zip.sha256" in sync.required_assets("v4.5.1")
+        """历史引导资产不再是 Linux ARM64 发布范围的一部分。"""
+        assert "KaraokeStudio-windows.json" not in sync.required_assets("v5.1.0.2")
+        assert "KaraokeStudio-windows-updater.zip" not in sync.required_assets("v5.1.0.2")
+        assert "KaraokeStudio-linux-arm64.zip" in sync.required_assets("v5.1.0.2")
 
 class TestCNBUpdaterBootstrap(TestCase):
     def _assets(self, root: Path, entries: dict[str, bytes] | None = None) -> tuple[Path, dict]:

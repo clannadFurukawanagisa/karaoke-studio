@@ -26,6 +26,8 @@ from krok_helper.updater.sources import (
 
 log = logging.getLogger(__name__)
 
+LINUX_X64_ASSET = "KaraokeStudio-linux.zip"
+LINUX_ARM64_ASSET = "KaraokeStudio-linux-arm64.zip"
 WINDOWS_ARM64_ASSET = "KaraokeStudio-windows-arm64.zip"
 
 
@@ -53,33 +55,29 @@ class LatestRelease:
     recent_releases: list[LatestRelease] | None = None
 
     def pick_primary_asset(self, preferred_name: str) -> ReleaseAsset | None:
+        # Prefer an exact platform/architecture asset whenever the release provides one.
         for asset in self.assets:
             if asset.name == preferred_name:
                 return asset
         if sys.platform == "darwin":
             # The signed macOS appcast refers to this exact canonical archive.
-            # Never advertise a Windows or unrelated ZIP as a macOS update.
             return next((asset for asset in self.assets if asset.name == "KaraokeStudio-macos.zip"), None)
-        if preferred_name == WINDOWS_ARM64_ASSET:
-            # 只接受 ARM64 包：换成 x64 包会让整个程序改用模拟运行。
+        if preferred_name in {WINDOWS_ARM64_ASSET, LINUX_ARM64_ASSET}:
+            # Never install an x64 package on an ARM64 host.
             return None
-        platform_key = (
-            "windows" if sys.platform == "win32"
-            else "macos" if sys.platform == "darwin"
-            else "linux" if sys.platform.startswith("linux")
-            else ""
-        )
-        # x64 不能回落到 ARM64 包，在 x64 电脑上无法启动。
+        if sys.platform.startswith("linux"):
+            # Linux releases must provide the exact architecture-specific archive.
+            return None
+
+        # Preserve legacy Windows x64 fallback for older or noncanonical releases,
+        # while excluding ARM64 archives that cannot run on x64.
+        platform_key = "windows" if sys.platform == "win32" else ""
         zips = [asset for asset in self.assets
                 if asset.name.lower().endswith(".zip") and "arm64" not in asset.name.lower()]
         if platform_key:
             for asset in zips:
                 if platform_key in asset.name.lower():
                     return asset
-        if platform_key == "linux":
-            # Releases before 4.5.0 have no Linux package; never fall back to
-            # another platform's ZIP.
-            return None
         return zips[0] if zips else None
 
 
@@ -134,8 +132,7 @@ def current_asset_name() -> str:
     if sys.platform == "darwin":
         return "KaraokeStudio-macos.zip"
     if sys.platform.startswith("linux"):
-        # 4.5.0 起发布；与其余资产同用 ``KaraokeStudio-`` 前缀。
-        return "KaraokeStudio-linux.zip"
+        return LINUX_ARM64_ASSET if process_arch() == "arm64" else LINUX_X64_ASSET
     if process_arch() == "arm64":
         return WINDOWS_ARM64_ASSET
     return "KaraokeStudio-windows.zip"
@@ -201,7 +198,12 @@ def _parse_cnb_index(payload: dict[str, Any]) -> LatestRelease:
     release = _parse_release(payload)
     if not re.fullmatch(r"v[0-9]+(?:\.[0-9]+)+", release.tag):
         raise ValueError(UpdateStatus("CNB 索引缺少有效的正式版 tag"))
-    asset = next((item for item in release.assets if item.name == current_asset_name()), None)
+    preferred = current_asset_name()
+    asset = release.pick_primary_asset(preferred)
+    if asset is None and preferred == LINUX_ARM64_ASSET:
+        # ARM64 is optional. Validate the x64 record as evidence of a usable
+        # index only; it is never a download candidate for ARM64.
+        asset = next((item for item in release.assets if item.name == LINUX_X64_ASSET), None)
     if not asset or asset.size <= 0 or not asset.digest:
         raise ValueError(UpdateStatus("CNB 索引缺少当前平台完整包或 SHA-256"))
     history = payload.get("recent_releases")
@@ -404,21 +406,16 @@ class _CheckRunnable(QObject):
         self._settings.last_check_at = int(time.time())
         self._settings.last_seen_version = release.version
         preferred_asset = current_asset_name()
-        if redirect_fallback:
-            # 跳转兜底拿不到资产清单：按发布命名约定信任资产存在，仅以版本号判断。
-            asset = None
-            asset_name = preferred_asset
-            has_update = is_newer_version(release.version, APP_VERSION)
-        else:
-            asset = release.pick_primary_asset(preferred_asset)
-            asset_name = asset.name if asset is not None else preferred_asset
-            has_update = is_newer_version(release.version, APP_VERSION) and asset is not None
+        # A tag redirect alone cannot prove the optional Linux ARM64 ZIP exists.
+        infer_asset = redirect_fallback and preferred_asset != LINUX_ARM64_ASSET
+        asset = release.pick_primary_asset(preferred_asset)
+        has_update = is_newer_version(release.version, APP_VERSION) and (asset is not None or infer_asset)
 
         candidates: list[tuple[SourceId, str]] = []
         primary_source = ""
         primary_url = ""
-        if asset is not None or redirect_fallback:
-            candidates = build_release_urls(self._settings.source_order, release.tag, asset_name)
+        if asset is not None or infer_asset:
+            candidates = build_release_urls(self._settings.source_order, release.tag, preferred_asset)
             if candidates:
                 primary_source, primary_url = candidates[0]
 
@@ -451,7 +448,7 @@ class _CheckRunnable(QObject):
             release=release,
             primary_url=primary_url,
             primary_source=primary_source,
-            primary_asset_name=asset_name,
+            primary_asset_name=preferred_asset,
             primary_sha256=asset.digest if asset is not None else "",
             download_candidates=candidates,
             attempts=attempts,
