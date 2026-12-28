@@ -73,7 +73,9 @@ def platform_key(platform: str | None = None) -> str:
 
         return f"windows-{process_arch()}"
     if sys.platform.startswith("linux"):
-        return "linux-x64"
+        from krok_helper.process_arch import process_arch
+
+        return f"linux-{process_arch()}"
     return "unsupported"
 
 
