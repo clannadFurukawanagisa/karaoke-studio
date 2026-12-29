@@ -14,39 +14,37 @@ from urllib.parse import urlsplit
 from scripts import sync_cnb_draft as sync
 
 
-TAG = "v4.5.2.2"
+TAG = "v5.1.0.2"
 OTHER = "v4.6.0"
-PACKAGE = "KaraokeStudio-windows.zip"
-MANIFEST = "KaraokeStudio-windows.json"
+PACKAGE = "KaraokeStudio-linux-arm64.zip"
+TAR = "KaraokeStudio-linux-arm64.tar.xz"
+MANIFEST = "KaraokeStudio-linux-arm64-v2.json"
 BASE = "/team/dist/-/releases"
 PUBLIC_TAG = f"https://cnb.cool{BASE}/download/{TAG}/{sync.INDEX_NAME}"
 PUBLIC_LATEST = f"https://cnb.cool{BASE}/latest/download/{sync.INDEX_NAME}"
 
 
 def github_files():
-    """构造可由生产代码解压核验的完整三端附件，刻意省略可选的 Sparkle 附件。"""
-    files = {"KaraokeStudio-macos.zip": b"macOS", "KaraokeStudio-linux.zip": b"Linux ZIP",
-             "KaraokeStudio-linux.tar.xz": b"Linux tar.xz"}
-    manifest = {"version": TAG[1:], "schema": 1, "parts": {}}
-    for part, entry in (("app", "Lin-K Lyrics.exe"), ("runtime", "_internal/runtime.dll"),
-                        ("full", "Lin-K Lyrics/Lin-K Lyrics.exe")):
-        package = PACKAGE if part == "full" else f"KaraokeStudio-windows-{part}.zip"
-        content = part.encode()
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as archive:
-            archive.writestr(entry, content)
-        files[package] = buffer.getvalue()
-        line = f"{entry}:{hashlib.sha256(content).hexdigest()}"
-        payload = {"asset": package, "size": len(files[package]),
-                   "sha256": hashlib.sha256(line.encode()).hexdigest()}
-        if part == "full":
-            manifest[part] = payload
-        else:
-            manifest["parts"][part] = dict(payload, targets=[entry.split("/")[0]])
+    """构造 Linux ARM64 完整包、tar 包、v2 清单及签名附件。"""
+    files = {PACKAGE: b"Linux ARM64 ZIP", TAR: b"Linux ARM64 TAR"}
     for name, data in list(files.items()):
-        if name != "KaraokeStudio-macos.zip":
-            files[name + ".sha256"] = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+        files[name + ".sha256"] = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+    manifest = {
+        "schema": 2,
+        "platform": "linux-arm64",
+        "version": TAG[1:],
+        "tag": TAG,
+        "files": {"Lin-K Lyrics": {"sha256": "1" * 64, "size": 1}},
+        "full": {
+            "asset": PACKAGE,
+            "sha256": hashlib.sha256(files[PACKAGE]).hexdigest(),
+            "size": len(files[PACKAGE]),
+        },
+        "chain": [{"version": TAG[1:], "tag": TAG, "delta": None}],
+        "delta": None,
+    }
     files[MANIFEST] = json.dumps(manifest).encode()
+    files[MANIFEST + ".sig"] = b"test signature"
     return files
 
 
@@ -288,16 +286,13 @@ class TestReleaseWorkflow(TestCase):
     def test_inconsistent_package_metadata_stops_before_cnb(self):
         """即使 GitHub 原文件摘要全部正确，也拒绝错误旁车和错配清单。"""
         for group, field, value in [
-            ("manifest", "version", "4.5.2.1"), ("manifest", "schema", True),
-            ("app", "asset", PACKAGE), ("app", "size", 1), ("runtime", "targets", []),
-            ("app", "targets", ["../Lin-K Lyrics.exe"]), ("app", "targets", ["C:/Lin-K Lyrics.exe"]),
-            ("app", "targets", ["missing.exe"]), ("app", "targets", ["Lin-K Lyrics.exe", "missing.exe"]),
-            ("runtime", "sha256", "0" * 64), ("full", "sha256", "0" * 64),
+            ("manifest", "version", "5.1.0.1"), ("manifest", "schema", True),
+            ("manifest", "platform", "linux-x64"), ("full", "asset", TAR),
+            ("full", "size", 1), ("full", "sha256", "0" * 64),
         ]:
             with self.subTest(group=group, field=field), patch.dict(self.source_files):
                 manifest = json.loads(self.source_files[MANIFEST])
-                target = manifest if group == "manifest" else (
-                    manifest["full"] if group == "full" else manifest["parts"][group])
+                target = manifest if group == "manifest" else manifest["full"]
                 target[field] = value
                 self.source_files[MANIFEST] = json.dumps(manifest).encode()
                 with self.assertRaises(ValueError):
@@ -308,28 +303,28 @@ class TestReleaseWorkflow(TestCase):
             sync.main()
         sync.DIRECT.open.assert_not_called()
 
-    def test_overlapping_windows_targets_stop_before_cnb(self):
-        """两个分包不能认领同一个 Windows 路径或认领对方目录下的文件。"""
-        for target in ("lin-k lyrics.exe", "Lin-K Lyrics.exe/duplicate"):
-            with self.subTest(target=target), patch.dict(self.source_files):
+    def test_invalid_linux_arm64_v2_manifest_stops_before_cnb(self):
+        """Linux ARM64 清单的平台、标签或全量包信息不符时立即停止。"""
+        for field, value in (("platform", "linux-x64"), ("tag", "v4.5.2.2"),
+                             ("full_asset", TAR)):
+            with self.subTest(field=field), patch.dict(self.source_files):
                 manifest = json.loads(self.source_files[MANIFEST])
-                manifest["parts"]["runtime"]["targets"] = [target]
+                if field == "full_asset":
+                    manifest["full"]["asset"] = value
+                else:
+                    manifest[field] = value
                 self.source_files[MANIFEST] = json.dumps(manifest).encode()
-                with self.assertRaisesRegex(ValueError, "路径重叠"):
+                with self.assertRaises(ValueError):
                     sync.main()
                 sync.DIRECT.open.assert_not_called()
 
     def test_historical_platform_assets_follow_release_history(self):
-        """历史版本只要求当时提供的平台和包格式；v2/all-in-one 资产另行要求。"""
-        windows = {PACKAGE, PACKAGE + ".sha256"}
-        macos = {"KaraokeStudio-macos.zip"}
-        linux_zip = {"KaraokeStudio-linux.zip", "KaraokeStudio-linux.zip.sha256"}
-        linux_tar = {"KaraokeStudio-linux.tar.xz", "KaraokeStudio-linux.tar.xz.sha256"}
-        self.assertEqual(sync.required_assets("v3.0.2"), windows)
-        self.assertEqual(sync.required_assets("v3.0.2.1"), windows | macos)
-        self.assertEqual(sync.required_assets("v4.0.0"), windows | macos)
-        self.assertEqual(sync.required_assets("v4.5.0"), windows | macos | linux_zip)
-        self.assertEqual(sync.required_assets("v4.5.1"), windows | macos | linux_zip | linux_tar)
+        """Linux ARM64 成为当前产物后，只要求该平台的完整包、tar 包和 v2 资产。"""
+        arm64 = {
+            PACKAGE, PACKAGE + ".sha256", TAR, TAR + ".sha256",
+            MANIFEST, MANIFEST + ".sig",
+        }
+        self.assertEqual(sync.required_assets("v5.1.0.2"), arm64)
 
     def test_verify_only_missing_release_sends_only_get(self):
         """只读模式首次查询返回 404 时，在发出创建草稿的请求前退出。"""
