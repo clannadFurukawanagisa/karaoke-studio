@@ -90,6 +90,19 @@ def test_windows_arm64_toolchain_leaves_the_other_platforms_fingerprint_alone():
         assert arm64[name] == shared["toolchains"]["windows-x64"][name]
 
 
+def test_linux_arm64_tool_lock_is_separate_from_other_platform_fingerprints():
+    shared = json.loads(build_skia_renderer.LOCK.read_text(encoding="utf-8"))
+    lock, digests = build_skia_renderer.load_lock("linux", "x64")
+    assert (lock, digests) == (shared, {"lock_sha256": sha256(build_skia_renderer.LOCK)})
+    arm_lock, arm_digests = build_skia_renderer.load_lock("linux", "arm64")
+    tools = arm_lock["tools"].pop("linux-arm64")
+    toolchain = arm_lock["toolchains"].pop("linux-arm64")
+    assert arm_lock == shared
+    assert arm_digests["linux_arm64_lock_sha256"] == sha256(build_skia_renderer.LINUX_ARM64_LOCK)
+    assert set(tools) == {"gn", "ninja"}
+    assert toolchain["compiler"] == "clang++" and toolchain["version"] == "21.1.8"
+
+
 def test_lock_uses_immutable_official_source_and_tool_digests():
     lock = json.loads((ROOT / "native/subtitle_renderer/skia.lock.json").read_text())
     assert lock["skia"]["url"] == "https://skia.googlesource.com/skia.git"

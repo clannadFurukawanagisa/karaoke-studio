@@ -104,13 +104,8 @@ else
 fi
 BUILD_PY="$ROOT/scripts/build_skia_renderer.py"
 
-LOCK_FILE=""
-for _c in "$ROOT/skia.lock.json" "$ROOT/scripts/skia.lock.json"; do
-  if [ -f "$_c" ]; then LOCK_FILE="$_c"; break; fi
-done
-if [ -z "$LOCK_FILE" ]; then
-  LOCK_FILE="$(find "$ROOT" -maxdepth 3 -type f -name 'skia.lock.json' -print 2>/dev/null | head -n1 || true)"
-fi
+LOCK_FILE="$ROOT/native/subtitle_renderer/skia.lock.json"
+LINUX_ARM64_LOCK_FILE="$ROOT/native/subtitle_renderer/skia-linux-arm64.lock.json"
 
 # 缓存根与 Python 构建器保持一致：~/.cache/krok-helper
 # （构建器的 Skia 源码位于 ~/.cache/krok-helper/skia-deps，--clean 可一并清掉）
@@ -230,111 +225,38 @@ preflight_host() {
 
 # ---------------------------- 预检 2：skia.lock.json ----------------------------
 preflight_lock() {
-  log_info "预检 2/3：skia.lock.json 的 linux-arm64 条目"
-  if [ -z "$LOCK_FILE" ] || [ ! -f "$LOCK_FILE" ]; then
-    die "未找到 skia.lock.json（已搜索仓库 3 层目录），请确认文件位置"
+  log_info "预检 2/3：Skia Linux ARM64 锁文件"
+  if [ ! -f "$LOCK_FILE" ] || [ ! -f "$LINUX_ARM64_LOCK_FILE" ]; then
+    die "未找到 Skia 锁文件：$LOCK_FILE 或 $LINUX_ARM64_LOCK_FILE"
   fi
-  log_info "锁文件：$LOCK_FILE"
-  if ! python3 - "$LOCK_FILE" <<'PY'
-import json, re, sys
+  log_info "共享锁文件：$LOCK_FILE"
+  log_info "ARM64 独立锁文件：$LINUX_ARM64_LOCK_FILE"
+  if ! python3 - "$ROOT/scripts" <<'PY'
+import json
+import re
+import sys
 
-path = sys.argv[1]
-with open(path, "r", encoding="utf-8") as fh:
-    raw = fh.read()
+sys.path.insert(0, sys.argv[1])
+from build_skia_renderer import load_lock
 
 try:
-    lock = json.loads(raw)
-except Exception as exc:
-    print("LOCK_ERROR: skia.lock.json 不是合法 JSON: %s" % exc)
-    sys.exit(1)
-
-hexre = re.compile(r"^[0-9a-fA-F]{64}$")
-uphex = re.compile(r"^[0-9A-F]{64}$")
-
-
-def iter_strings(node):
-    if isinstance(node, dict):
-        for value in node.values():
-            yield from iter_strings(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from iter_strings(value)
-    elif isinstance(node, str):
-        yield node
-
-
-problems = 0
-for s in iter_strings(lock):
-    if "PLACEHOLDER" in s.upper():
-        print("LOCK_ERROR: 锁文件仍包含占位符，请先填入真实哈希: %s" % s)
-        problems += 1
-
-if "linux-arm64" not in raw:
-    print("LOCK_ERROR: 锁文件中没有任何 linux-arm64 条目（gn/ninja 与工具链均未添加）")
-    sys.exit(1)
-
-
-def pick_section(name):
-    if isinstance(lock, dict):
-        if isinstance(lock.get(name), (dict, list)):
-            return lock[name]
-        for value in lock.values():
-            if isinstance(value, dict) and isinstance(value.get(name), (dict, list)):
-                return value[name]
-    return None
-
-
-def pick_arm(section):
-    if isinstance(section, dict):
-        return section.get("linux-arm64")
-    if isinstance(section, list):
-        for item in section:
-            if isinstance(item, dict) and "linux-arm64" in json.dumps(item, ensure_ascii=False):
-                return item
-    return None
-
-
-tools = pick_section("tools")
-arm_tools = pick_arm(tools)
-if isinstance(arm_tools, dict):
+    lock, _ = load_lock("linux", "arm64")
+    if "PLACEHOLDER" in json.dumps(lock).upper():
+        raise ValueError("锁文件中仍有占位符")
+    chain = lock["toolchains"]["linux-arm64"]
+    if chain["compiler"] != "clang++" or chain["version"] != "21.1.8" or chain["major"] != 21:
+        raise ValueError("toolchains.linux-arm64 与脚本使用的 clang++ 21.1.8 不匹配")
     for tool in ("gn", "ninja"):
-        entry = arm_tools.get(tool)
-        if not isinstance(entry, dict):
-            print("LOCK_WARN: tools.linux-arm64.%s 不是对象，跳过自动校验" % tool)
-            continue
-        shas = [s for s in iter_strings(entry) if hexre.match(s)]
-        upper = [s for s in shas if uphex.match(s)]
-        if upper:
-            print("LOCK_WARN: tools.linux-arm64.%s 存在大写哈希（构建器通常要求小写）: %s"
-                  % (tool, ", ".join(upper)))
-        if not shas:
-            print("LOCK_ERROR: tools.linux-arm64.%s 未发现 64 位 sha256" % tool)
-            problems += 1
-        elif len(shas) < 2:
-            print("LOCK_WARN: tools.linux-arm64.%s 仅发现 %d 个哈希，binary_sha256 可能尚未填写"
-                  % (tool, len(shas)))
-        else:
-            print("LOCK_OK: tools.linux-arm64.%s 哈希齐备" % tool)
-elif tools is not None:
-    print("LOCK_WARN: 未能按预期结构在 tools 中识别 linux-arm64，请人工确认 gn/ninja 条目")
-else:
-    print("LOCK_WARN: 未找到 tools 段，跳过 gn/ninja 详细校验")
-
-toolchains = pick_section("toolchains")
-arm_tc = pick_arm(toolchains)
-if arm_tc is None:
-    print("LOCK_WARN: 未找到 toolchains.linux-arm64 工具链条目")
-elif "21.1.8" in json.dumps(arm_tc, ensure_ascii=False):
-    print("LOCK_OK: toolchains.linux-arm64 = clang++ 21.1.8")
-else:
-    print("LOCK_WARN: toolchains.linux-arm64 版本不是 21.1.8，与本脚本下载的 LLVM 不一致")
-
-if problems:
-    sys.exit(1)
-print("LOCK_OK: skia.lock.json 预检通过")
+        entry = lock["tools"]["linux-arm64"][tool]
+        for key in ("sha256", "binary_sha256"):
+            if not re.fullmatch(r"[0-9a-f]{64}", entry[key]):
+                raise ValueError(f"tools.linux-arm64.{tool}.{key} 不是有效 SHA-256")
+except (OSError, ValueError, TypeError, KeyError) as exc:
+    raise SystemExit(f"LOCK_ERROR: {exc}")
+print("LOCK_OK: Skia Linux ARM64 锁文件预检通过")
 PY
   then
-    die "skia.lock.json 预检未通过（见上方 LOCK_ERROR 详情）"
+    die "Skia Linux ARM64 锁文件预检未通过"
   fi
 }
 

@@ -41,7 +41,7 @@ def test_download_urls_preserve_published_asset_contract():
         "v3.2.0/KaraokeStudio-windows.zip"
     )
     assert build_download_url("cnb", "v3.2.0", "KaraokeStudio windows+.zip") == (
-        "https://cnb.cool/lin-k-lyrics/lin-k-releases/-/releases/download/"
+        "https://cnb.cool/clannadFurukawaNagisa/lin-k-releases/-/releases/download/"
         "v3.2.0/KaraokeStudio%20windows%2B.zip"
     )
 
@@ -56,7 +56,7 @@ def test_release_urls_follow_normalized_user_order():
     urls = build_release_urls(["gh-proxy", "github"], "v3.2.0", "x.zip")
     assert urls == [
         ("github", f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/v3.2.0/x.zip"),
-        ("cnb", "https://cnb.cool/lin-k-lyrics/lin-k-releases/-/releases/download/v3.2.0/x.zip"),
+        ("cnb", "https://cnb.cool/clannadFurukawaNagisa/lin-k-releases/-/releases/download/v3.2.0/x.zip"),
     ]
 
 
